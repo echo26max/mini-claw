@@ -2,7 +2,9 @@
 
 Lightweight personal AI assistant inspired by [OpenClaw](https://github.com/openclaw/openclaw).
 
-Built with TypeScript, SQLite, and the Claude API. Supports Telegram as a messaging channel, with a WebSocket control plane for session management, task orchestration, and cron scheduling.
+**v2** (branch: `v2`): Rewritten from zero with strict TDD using full Bun ecosystem (bun:sqlite, bun test). 57 tests, all written before implementation.
+
+Built with TypeScript, bun:sqlite, and the Claude API. Supports Telegram as a messaging channel with task orchestration and cron scheduling.
 
 ## Architecture
 
@@ -50,7 +52,7 @@ WebSocket Control Plane (ws://127.0.0.1:18789)
 ```bash
 git clone https://github.com/echo26max/mini-claw.git
 cd mini-claw
-npm install   # or: bun install
+bun install
 
 cp .env.example .env
 # Edit .env — fill in your keys:
@@ -58,7 +60,7 @@ cp .env.example .env
 #   TELEGRAM_BOT_TOKEN=123456:ABC-DEF
 #   TELEGRAM_ALLOWED_USERS=your_telegram_user_id  (optional, comma-separated)
 
-npm run dev   # or: bun run src/index.ts
+bun run dev
 ```
 
 You should see:
@@ -124,11 +126,11 @@ All configuration via environment variables:
 ## Testing
 
 ```bash
-npx vitest run     # run once
-npx vitest         # watch mode
+bun test           # run once
+bun test --watch   # watch mode
 ```
 
-64 tests covering context engine, task registry, cron scheduler, and channel adapter.
+57 tests covering context engine, task registry, cron scheduler, and channel adapter. All written test-first (TDD).
 
 ## Project structure
 
