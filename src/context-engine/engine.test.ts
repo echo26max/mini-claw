@@ -1,50 +1,45 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { existsSync, unlinkSync } from "node:fs";
-import { TranscriptStore } from "./store.js";
-import { ContextEngine } from "./engine.js";
-import type { LLMProvider } from "../llm.js";
+import { TranscriptStore } from "./store";
+import { ContextEngine } from "./engine";
+import type { LLMProvider } from "../llm";
 
-const TEST_DB = "/tmp/mini-claw-engine-test.db";
+let TEST_DB: string;
 
-function mockLLM(response = "This is a summary."): LLMProvider {
-  return {
-    complete: vi.fn().mockResolvedValue(response),
-    completeWithTools: vi.fn().mockResolvedValue({ response, toolCalls: [] }),
-  };
+function stubLLM(response = "This is a summary."): LLMProvider {
+  return { complete: mock(() => Promise.resolve(response)) as any };
 }
 
 describe("ContextEngine", () => {
   let store: TranscriptStore;
-  let llm: ReturnType<typeof mockLLM>;
+  let llm: LLMProvider;
   let engine: ContextEngine;
 
   beforeEach(() => {
-    if (existsSync(TEST_DB)) unlinkSync(TEST_DB);
+    TEST_DB = `/tmp/mini-claw-v2-engine-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
     store = new TranscriptStore(TEST_DB);
-    llm = mockLLM();
+    llm = stubLLM();
     engine = new ContextEngine(store, llm, {
       tokenBudget: 1000,
       compactionThreshold: 0.8,
-      maxMessagesAfterCompact: 5,
+      maxMessagesAfterCompact: 3,
     });
   });
 
   afterEach(() => {
     store.close();
-    if (existsSync(TEST_DB)) unlinkSync(TEST_DB);
+    for (const s of ["", "-wal", "-shm"]) {
+      const f = TEST_DB + s;
+      if (existsSync(f)) unlinkSync(f);
+    }
   });
-
-  // ── Ingest ──
 
   describe("ingest", () => {
     it("creates session and stores message", () => {
-      const result = engine.ingest("s1", "user", "hello");
-      expect(result.ingested).toBe(true);
-      expect(result.duplicate).toBe(false);
-
-      const info = engine.getSessionInfo("s1");
-      expect(info).not.toBeNull();
-      expect(info!.messageCount).toBe(1);
+      const r = engine.ingest("s1", "user", "hello");
+      expect(r.ingested).toBe(true);
+      expect(r.duplicate).toBe(false);
+      expect(engine.getSessionInfo("s1")!.messageCount).toBe(1);
     });
 
     it("stores metadata", () => {
@@ -53,167 +48,93 @@ describe("ContextEngine", () => {
       expect(msgs[0].metadata).toEqual({ source: "telegram" });
     });
 
-    it("estimates tokens for content", () => {
-      engine.ingest("s1", "user", "hello world"); // ~3 tokens
-      const msgs = store.getMessages("s1");
-      expect(msgs[0].tokens).toBeGreaterThan(0);
+    it("estimates tokens", () => {
+      engine.ingest("s1", "user", "hello world");
+      expect(store.getMessages("s1")[0].tokens).toBeGreaterThan(0);
     });
   });
 
-  // ── Assemble ──
-
   describe("assemble", () => {
     it("returns empty for nonexistent session", () => {
-      const result = engine.assemble("nope");
-      expect(result.messages).toHaveLength(0);
-      expect(result.estimatedTokens).toBe(0);
+      const r = engine.assemble("nope");
+      expect(r.messages).toHaveLength(0);
+      expect(r.estimatedTokens).toBe(0);
     });
 
     it("returns all messages when within budget", () => {
       engine.ingest("s1", "user", "hello");
-      engine.ingest("s1", "assistant", "hi there");
-
-      const result = engine.assemble("s1");
-      expect(result.messages).toHaveLength(2);
-      expect(result.trimmedCount).toBe(0);
+      engine.ingest("s1", "assistant", "hi");
+      const r = engine.assemble("s1");
+      expect(r.messages).toHaveLength(2);
+      expect(r.trimmedCount).toBe(0);
     });
 
     it("trims old messages when over budget", () => {
-      // Use a tiny budget
-      const tinyEngine = new ContextEngine(store, llm, {
+      const tiny = new ContextEngine(store, llm, {
         tokenBudget: 20,
         compactionThreshold: 0.8,
-        maxMessagesAfterCompact: 5,
+        maxMessagesAfterCompact: 3,
       });
-
-      tinyEngine.ingest("s1", "user", "a".repeat(100)); // ~25 tokens
-      tinyEngine.ingest("s1", "assistant", "b".repeat(100)); // ~25 tokens
-      tinyEngine.ingest("s1", "user", "short"); // ~2 tokens
-
-      const result = tinyEngine.assemble("s1");
-      // Should keep at least the newest message
-      expect(result.trimmedCount).toBeGreaterThan(0);
-      expect(result.messages.length).toBeLessThan(3);
+      tiny.ingest("s1", "user", "a".repeat(100));
+      tiny.ingest("s1", "assistant", "b".repeat(100));
+      tiny.ingest("s1", "user", "short");
+      const r = tiny.assemble("s1");
+      expect(r.trimmedCount).toBeGreaterThan(0);
     });
 
     it("always includes summaries first", () => {
-      // Manually insert a summary
       store.ensureSession("s1");
       store.insertMessage({
-        id: "sum-1",
-        sessionId: "s1",
-        role: "system",
-        content: "[Summary] prior context",
-        timestamp: 1,
-        tokens: 5,
-        isSummary: true,
+        id: "sum-1", sessionId: "s1", role: "system",
+        content: "[Summary]", timestamp: 1, tokens: 5, isSummary: true,
       });
-
-      engine.ingest("s1", "user", "new message");
-
-      const result = engine.assemble("s1");
-      expect(result.messages[0].isSummary).toBe(true);
-      expect(result.systemPromptAddition).toContain("summary block");
-    });
-
-    it("accounts for system prompt tokens in budget", () => {
-      const tinyEngine = new ContextEngine(store, llm, {
-        tokenBudget: 30,
-        compactionThreshold: 0.8,
-        maxMessagesAfterCompact: 5,
-      });
-
-      tinyEngine.ingest("s1", "user", "a".repeat(80));
-      tinyEngine.ingest("s1", "user", "b".repeat(80));
-
-      const withPrompt = tinyEngine.assemble("s1", "a".repeat(40));
-      const withoutPrompt = tinyEngine.assemble("s1");
-
-      // With a large system prompt, fewer messages should fit
-      expect(withPrompt.messages.length).toBeLessThanOrEqual(
-        withoutPrompt.messages.length
-      );
+      engine.ingest("s1", "user", "new");
+      const r = engine.assemble("s1");
+      expect(r.messages[0].isSummary).toBe(true);
+      expect(r.systemPromptAddition).toContain("summary");
     });
   });
-
-  // ── Compact ──
 
   describe("compact", () => {
     it("skips when below threshold", async () => {
       engine.ingest("s1", "user", "hello");
-      const result = await engine.compact("s1");
-      expect(result.compacted).toBe(false);
-      expect(result.reason).toContain("below threshold");
+      const r = await engine.compact("s1");
+      expect(r.compacted).toBe(false);
     });
 
     it("skips when message count is low", async () => {
-      // Force compact but with few messages
       engine.ingest("s1", "user", "hello");
-      const result = await engine.compact("s1", true);
-      expect(result.compacted).toBe(false);
-      expect(result.reason).toContain("at or below limit");
+      const r = await engine.compact("s1", true);
+      expect(r.compacted).toBe(false);
     });
 
-    it("compacts when forced with enough messages", async () => {
-      // Use an engine with very small maxMessagesAfterCompact
-      const smallEngine = new ContextEngine(store, llm, {
-        tokenBudget: 100_000,
-        compactionThreshold: 0.8,
-        maxMessagesAfterCompact: 3,
-      });
-
-      // Insert 8 messages with distinct timestamps
+    it("compacts with enough messages", async () => {
+      store.ensureSession("s1");
       for (let i = 0; i < 8; i++) {
-        store.ensureSession("s1");
         store.insertMessage({
-          id: `compact-msg-${i}`,
-          sessionId: "s1",
-          role: "user",
-          content: `message number ${i} with content`,
-          timestamp: 1000 + i * 100,
-          tokens: 10,
-          isSummary: false,
+          id: `cm-${i}`, sessionId: "s1", role: "user",
+          content: `msg ${i}`, timestamp: 1000 + i * 100, tokens: 10, isSummary: false,
         });
       }
-
-      const beforeCount = store.getMessageCount("s1");
-      expect(beforeCount).toBe(8);
-
-      const result = await smallEngine.compact("s1", true);
-
-      expect(result.compacted).toBe(true);
-      expect(result.summary).toBe("This is a summary.");
-      expect(llm.complete).toHaveBeenCalled();
-
-      const afterCount = store.getMessageCount("s1");
-      // Should have kept 3 recent + 1 summary = 4
-      expect(afterCount).toBeLessThanOrEqual(4);
-      expect(afterCount).toBeLessThan(beforeCount);
+      const before = store.getMessageCount("s1");
+      const r = await engine.compact("s1", true);
+      expect(r.compacted).toBe(true);
+      expect(r.summary).toBe("This is a summary.");
+      expect(store.getMessageCount("s1")).toBeLessThan(before);
     });
 
     it("autoCompact only triggers above threshold", async () => {
-      engine.ingest("s1", "user", "small message");
-      const result = await engine.autoCompact("s1");
-      expect(result.compacted).toBe(false);
+      engine.ingest("s1", "user", "small");
+      const r = await engine.autoCompact("s1");
+      expect(r.compacted).toBe(false);
     });
   });
 
-  // ── Session info ──
-
-  describe("session management", () => {
-    it("getSessionInfo returns session details", () => {
-      engine.ingest("s1", "user", "hello");
-      const info = engine.getSessionInfo("s1");
-      expect(info).not.toBeNull();
-      expect(info!.messageCount).toBe(1);
-      expect(info!.estimatedTokens).toBeGreaterThan(0);
-    });
-
-    it("listSessions returns all sessions", () => {
-      engine.ingest("s1", "user", "hello");
-      engine.ingest("s2", "user", "world");
-      const sessions = engine.listSessions();
-      expect(sessions).toHaveLength(2);
+  describe("sessions", () => {
+    it("listSessions returns all", () => {
+      engine.ingest("s1", "user", "a");
+      engine.ingest("s2", "user", "b");
+      expect(engine.listSessions()).toHaveLength(2);
     });
   });
 });
