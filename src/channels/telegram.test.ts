@@ -1,44 +1,30 @@
-import { describe, it, expect } from "vitest";
-import { TelegramChannel } from "./telegram.js";
+import { describe, it, expect } from "bun:test";
+import { TelegramChannel } from "./telegram";
 
-// Test the pure function parts of TelegramChannel without needing a bot token
+describe("TelegramChannel.chunkText", () => {
+  it("returns single chunk for short text", () => {
+    expect(TelegramChannel.chunkText("hello", 100)).toEqual(["hello"]);
+  });
 
-describe("TelegramChannel", () => {
-  describe("chunkText", () => {
-    // Access private method via prototype for testing
-    const channel = Object.create(TelegramChannel.prototype) as any;
+  it("splits at newline boundary", () => {
+    const text = "line1\nline2\nline3\nline4";
+    const chunks = TelegramChannel.chunkText(text, 12);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(12);
+  });
 
-    it("returns single chunk for short text", () => {
-      const result = channel.chunkText("hello world", 100);
-      expect(result).toEqual(["hello world"]);
-    });
+  it("splits at maxLen when no newline", () => {
+    const text = "a".repeat(100);
+    const chunks = TelegramChannel.chunkText(text, 30);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0].length).toBeLessThanOrEqual(30);
+  });
 
-    it("splits at newline boundary", () => {
-      const text = "line1\nline2\nline3\nline4";
-      const result = channel.chunkText(text, 12);
-      expect(result.length).toBeGreaterThan(1);
-      // Each chunk should be within limit
-      for (const chunk of result) {
-        expect(chunk.length).toBeLessThanOrEqual(12);
-      }
-    });
+  it("handles empty string", () => {
+    expect(TelegramChannel.chunkText("", 100)).toEqual([""]);
+  });
 
-    it("splits at maxLen when no newline available", () => {
-      const text = "a".repeat(100);
-      const result = channel.chunkText(text, 30);
-      expect(result.length).toBeGreaterThan(1);
-      expect(result[0].length).toBeLessThanOrEqual(30);
-    });
-
-    it("handles empty string", () => {
-      const result = channel.chunkText("", 100);
-      expect(result).toEqual([""]);
-    });
-
-    it("handles exact boundary", () => {
-      const text = "exactly10!";
-      const result = channel.chunkText(text, 10);
-      expect(result).toEqual(["exactly10!"]);
-    });
+  it("handles exact boundary", () => {
+    expect(TelegramChannel.chunkText("exactly10!", 10)).toEqual(["exactly10!"]);
   });
 });
