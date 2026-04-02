@@ -7,7 +7,10 @@ import type { LLMProvider } from "../llm";
 let TEST_DB: string;
 
 function stubLLM(response = "This is a summary."): LLMProvider {
-  return { complete: mock(() => Promise.resolve(response)) as any };
+  return {
+    complete: mock(() => Promise.resolve(response)) as any,
+    completeWithTools: mock(() => Promise.resolve({ response, toolCalls: [] })) as any,
+  };
 }
 
 describe("ContextEngine", () => {
