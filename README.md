@@ -43,7 +43,7 @@ WebSocket Control Plane (ws://127.0.0.1:18789)
 
 ### Prerequisites
 
-- Node.js 22+ or Bun
+- [Bun](https://bun.sh/) v1.0+
 - An [Anthropic API key](https://console.anthropic.com/)
 - A Telegram bot token (from [@BotFather](https://t.me/BotFather))
 
@@ -66,47 +66,12 @@ bun run dev
 You should see:
 
 ```
-🔧 Initializing mini-claw...
-   Data dir: /path/to/mini-claw/data
-   Telegram channel: enabled
-✅ mini-claw is running
-   Gateway: ws://127.0.0.1:18789
+   Telegram: enabled
+✅ mini-claw v2 is running
+   Data: /path/to/mini-claw/data
 ```
 
 Now message your Telegram bot — it will respond using Claude.
-
-### WebSocket API
-
-Connect to `ws://127.0.0.1:18789` and send JSON messages:
-
-```jsonc
-// List sessions
-{"action": "sessions.list"}
-
-// Create a task
-{"action": "tasks.create", "name": "summarize inbox", "description": "Read my latest emails and summarize them"}
-
-// Execute a task
-{"action": "tasks.execute", "taskId": "..."}
-
-// Create a flow (sequential tasks)
-{"action": "flows.create", "name": "morning routine", "tasks": [
-  {"name": "check weather", "description": "Get today's weather forecast"},
-  {"name": "plan day", "description": "Create a schedule based on my calendar"}
-]}
-
-// Execute a flow
-{"action": "flows.execute", "flowId": "..."}
-
-// Schedule a cron job
-{"action": "cron.add", "name": "daily summary", "schedule": "0 9 * * *", "taskTemplate": {
-  "name": "morning briefing",
-  "description": "Summarize what happened overnight"
-}}
-
-// List cron jobs
-{"action": "cron.list"}
-```
 
 ## Configuration
 
@@ -117,7 +82,6 @@ All configuration via environment variables:
 | `ANTHROPIC_API_KEY` | — | Required. Your Claude API key |
 | `TELEGRAM_BOT_TOKEN` | — | Telegram bot token. Omit to disable Telegram |
 | `TELEGRAM_ALLOWED_USERS` | — | Comma-separated Telegram user IDs. Empty = allow all |
-| `GATEWAY_PORT` | `18789` | WebSocket server port |
 | `DATA_DIR` | `./data` | Directory for SQLite databases |
 | `LLM_MODEL` | `claude-sonnet-4-20250514` | Claude model to use |
 | `TOKEN_BUDGET` | `100000` | Max tokens for assembled context |
@@ -143,8 +107,7 @@ mini-claw/
 │   │   └── engine.ts         # Assemble + compact + ingest
 │   ├── tasks/
 │   │   ├── types.ts          # Task/Flow types and status lifecycle
-│   │   ├── registry.ts       # Multi-index registry + SQLite persistence
-│   │   └── executor.ts       # LLM-driven task execution
+│   │   └── registry.ts       # Multi-index registry + SQLite persistence
 │   ├── channels/
 │   │   ├── types.ts          # Channel adapter interface
 │   │   └── telegram.ts       # Telegram implementation (grammY)
@@ -154,8 +117,7 @@ mini-claw/
 │   └── index.ts              # Entry point
 ├── .env.example
 ├── package.json
-├── tsconfig.json
-└── vitest.config.ts
+└── tsconfig.json
 ```
 
 ## License
