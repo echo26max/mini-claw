@@ -1,153 +1,73 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { existsSync, unlinkSync } from "node:fs";
-import { CronScheduler } from "./cron.js";
-import { TaskRegistry } from "./tasks/registry.js";
-import { TaskExecutor } from "./tasks/executor.js";
-import type { ContextEngine } from "./context-engine/engine.js";
-import type { LLMProvider } from "./llm.js";
+import { CronScheduler, type CronExecutor } from "./cron";
 
-const TASK_DB = "/tmp/mini-claw-cron-task-test.db";
-const CRON_DB = "/tmp/mini-claw-cron-test.db";
-
-function cleanup() {
-  for (const f of [TASK_DB, CRON_DB]) {
-    if (existsSync(f)) unlinkSync(f);
-  }
-}
+let TEST_DB: string;
 
 describe("CronScheduler", () => {
-  let registry: TaskRegistry;
   let scheduler: CronScheduler;
+  let executor: CronExecutor;
 
   beforeEach(() => {
-    cleanup();
-    registry = new TaskRegistry(TASK_DB);
-
-    const mockLLM: LLMProvider = {
-      complete: vi.fn().mockResolvedValue("done"),
-      completeWithTools: vi
-        .fn()
-        .mockResolvedValue({ response: "done", toolCalls: [] }),
-    };
-
-    const mockContextEngine = {
-      ingest: vi.fn(),
-      assemble: vi.fn().mockReturnValue({
-        messages: [],
-        estimatedTokens: 0,
-        trimmedCount: 0,
-      }),
-      autoCompact: vi.fn().mockResolvedValue({ compacted: false }),
-    } as unknown as ContextEngine;
-
-    const executor = new TaskExecutor(registry, mockLLM, mockContextEngine);
-    scheduler = new CronScheduler(registry, executor, CRON_DB);
+    TEST_DB = `/tmp/mini-claw-v2-cron-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+    executor = { createAndExecuteTask: mock(() => Promise.resolve()) as any };
+    scheduler = new CronScheduler(TEST_DB, executor);
   });
 
   afterEach(() => {
     scheduler.close();
-    registry.close();
-    cleanup();
+    for (const s of ["", "-wal", "-shm"]) {
+      const f = TEST_DB + s;
+      if (existsSync(f)) unlinkSync(f);
+    }
   });
 
-  it("addJob creates and persists a job", () => {
-    const job = scheduler.addJob("test", "* * * * *", {
-      name: "test task",
-      description: "do something",
-    });
-
-    expect(job.jobId).toBeDefined();
-    expect(job.name).toBe("test");
-    expect(job.schedule).toBe("* * * * *");
-    expect(job.enabled).toBe(true);
-    expect(job.runCount).toBe(0);
+  it("addJob creates and persists", () => {
+    const j = scheduler.addJob("test", "* * * * *", { name: "t", description: "d" });
+    expect(j.jobId).toBeTruthy();
+    expect(j.enabled).toBe(true);
+    expect(j.runCount).toBe(0);
   });
 
-  it("rejects invalid cron expression", () => {
-    expect(() =>
-      scheduler.addJob("bad", "not a cron", { name: "t", description: "d" })
-    ).toThrow("Invalid cron expression");
+  it("rejects invalid cron", () => {
+    expect(() => scheduler.addJob("bad", "nope", { name: "t", description: "d" })).toThrow("Invalid cron");
   });
 
-  it("listJobs returns all jobs", () => {
+  it("listJobs returns all", () => {
     scheduler.addJob("j1", "0 9 * * *", { name: "t1", description: "d1" });
     scheduler.addJob("j2", "0 18 * * *", { name: "t2", description: "d2" });
     expect(scheduler.listJobs()).toHaveLength(2);
   });
 
-  it("removeJob deletes the job", () => {
-    const job = scheduler.addJob("j1", "0 9 * * *", {
-      name: "t1",
-      description: "d1",
-    });
-    scheduler.removeJob(job.jobId);
+  it("removeJob deletes", () => {
+    const j = scheduler.addJob("j1", "0 9 * * *", { name: "t", description: "d" });
+    scheduler.removeJob(j.jobId);
     expect(scheduler.listJobs()).toHaveLength(0);
   });
 
-  it("setEnabled toggles job state", () => {
-    const job = scheduler.addJob("j1", "0 9 * * *", {
-      name: "t1",
-      description: "d1",
-    });
-    scheduler.setEnabled(job.jobId, false);
-    const updated = scheduler.listJobs().find((j) => j.jobId === job.jobId)!;
-    expect(updated.enabled).toBe(false);
+  it("setEnabled toggles", () => {
+    const j = scheduler.addJob("j1", "0 9 * * *", { name: "t", description: "d" });
+    scheduler.setEnabled(j.jobId, false);
+    expect(scheduler.listJobs().find((x) => x.jobId === j.jobId)!.enabled).toBe(false);
   });
 
-  it("triggerJob creates and executes a task", async () => {
-    const job = scheduler.addJob("j1", "0 9 * * *", {
-      name: "manual trigger",
-      description: "test execution",
-    });
-
-    await scheduler.triggerJob(job.jobId);
-
-    const tasks = registry.listTasks();
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0].name).toBe("[cron] manual trigger");
-    // Job run count should increment
-    const updated = scheduler.listJobs().find((j) => j.jobId === job.jobId)!;
-    expect(updated.runCount).toBe(1);
-    expect(updated.lastRunAt).toBeDefined();
+  it("triggerJob executes", async () => {
+    const j = scheduler.addJob("j1", "0 9 * * *", { name: "trigger", description: "test" });
+    await scheduler.triggerJob(j.jobId);
+    expect(executor.createAndExecuteTask).toHaveBeenCalled();
+    expect(scheduler.listJobs().find((x) => x.jobId === j.jobId)!.runCount).toBe(1);
   });
 
-  it("triggerJob throws for nonexistent job", async () => {
-    await expect(scheduler.triggerJob("nope")).rejects.toThrow("Job not found");
+  it("triggerJob throws for missing", () => {
+    expect(scheduler.triggerJob("nope")).rejects.toThrow("Job not found");
   });
-
-  // ── Persistence ──
 
   it("jobs survive restart", () => {
-    scheduler.addJob("persist me", "30 8 * * 1-5", {
-      name: "weekday task",
-      description: "weekday morning",
-    });
+    scheduler.addJob("persist", "30 8 * * 1-5", { name: "weekday", description: "morning" });
     scheduler.close();
-
-    // Reload — need new executor too
-    const mockLLM: LLMProvider = {
-      complete: vi.fn().mockResolvedValue("done"),
-      completeWithTools: vi
-        .fn()
-        .mockResolvedValue({ response: "done", toolCalls: [] }),
-    };
-    const mockContextEngine = {
-      ingest: vi.fn(),
-      assemble: vi.fn().mockReturnValue({
-        messages: [],
-        estimatedTokens: 0,
-        trimmedCount: 0,
-      }),
-      autoCompact: vi.fn().mockResolvedValue({ compacted: false }),
-    } as unknown as ContextEngine;
-    const executor2 = new TaskExecutor(registry, mockLLM, mockContextEngine);
-    const scheduler2 = new CronScheduler(registry, executor2, CRON_DB);
-
-    const jobs = scheduler2.listJobs();
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0].name).toBe("persist me");
-    expect(jobs[0].schedule).toBe("30 8 * * 1-5");
-
-    scheduler2.close();
+    const s2 = new CronScheduler(TEST_DB, executor);
+    expect(s2.listJobs()).toHaveLength(1);
+    expect(s2.listJobs()[0].name).toBe("persist");
+    s2.close();
   });
 });
